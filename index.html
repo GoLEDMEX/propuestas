@@ -405,7 +405,13 @@ function wMaxFor(h){
   if(ft==='campana') return Math.max(...list.filter(w=>w<=Math.max(h*30,100)));
   return Math.max(...list.filter(w=>w<=Math.max(h*45,100)));
 }
-function gridFor(N,aL,aW,h){ let cols=Math.max(Math.ceil(Math.sqrt(N*aL/aW)),Math.ceil(aL/(1.5*h)),1); let rows=Math.max(Math.ceil(N/cols),Math.ceil(aW/(1.5*h)),1); return {rows,cols}; }
+function gridFor(N,aL,aW,h,smax){ const s=smax||1.5*h; let cols=Math.max(Math.ceil(Math.sqrt(N*aL/aW)),Math.ceil(aL/s),1); let rows=Math.max(Math.ceil(N/cols),Math.ceil(aW/s),1); return {rows,cols}; }
+/* Separación máxima entre campanas: no más de 1.5 veces la altura útil, y no más de lo que cubre el haz
+   (con lentes cerrados la luz no alcanza a traslaparse y quedan zonas oscuras). */
+function sMaxFor(hEff,beamDeg){ const b=Math.max(10,Math.min(150,beamDeg||90)); return Math.max(1.5,Math.min(1.5*hEff, 1.25*2*hEff*Math.tan(b*Math.PI/360))); }
+/* Eficacia creíble de un equipo LED: protege contra fichas mal leídas (ej. tomar 130 lm/W como 130 lm). */
+const EFF_OK=[60,230];
+function lmOk(W,lm){ W=+W; lm=+lm; if(!(W>0&&lm>0)) return false; const e=lm/W; return e>=EFF_OK[0]&&e<=EFF_OK[1]; }
 function base(){
   const sp=SP(), lv=lvOf(), aL=S.L+2*sp.mL, aW=S.W+2*sp.mW, A=aL*aW, cu=IND()?sp.cu:(IN()?CU_IN:sp.cu);
   const wp=IND()?(+S.wp||0):0;
@@ -434,18 +440,19 @@ function solve(b,lmF,beamDeg){
   const nx=res(28*Math.sqrt(b.aL/b.aW)), ny=res(28*Math.sqrt(b.aW/b.aL));
   let out;
   if(IN()){
-    let N=Math.max(1,Math.floor(.5*b.lm/lmF)), best=null, firstE=null;
+    const smax=sMaxFor(b.hEff,beamDeg);
+    let N=Math.max(1,Math.floor(.5*b.lm/lmF)), best=null, firstE=null, okE=[];
     for(let it=0;it<90;it++){
-      const g=gridFor(N,b.aL,b.aW,b.hEff), lay={rows:g.rows,cols:g.cols,total:g.rows*g.cols};
+      const g=gridFor(N,b.aL,b.aW,b.hEff,smax), lay={rows:g.rows,cols:g.cols,total:g.rows*g.cols};
       const ph=photometry({...b,...lay},fixtures({...b,...lay}),lmF,beamDeg,nx,ny);
       best={...lay,ph};
-      if(ph.Eavg>=b.lv.lux&&!firstE) firstE=best;
+      if(ph.Eavg>=b.lv.lux){ if(!firstE) firstE=best; okE.push(best); }
       if(ph.Eavg>=b.lv.lux&&ph.U0>=b.lv.U) break;
-      if(firstE&&lay.total>firstE.total*1.6){ best=firstE; break; }
-      if(lay.total>900){ best=firstE||best; break; }
+      if(firstE&&lay.total>Math.max(firstE.total*2.5,firstE.total+12)){ best=okE.reduce((a,c)=>c.ph.U0>a.ph.U0+.02?c:a); break; }
+      if(lay.total>400){ best=okE.length?okE.reduce((a,c)=>c.ph.U0>a.ph.U0+.02?c:a):best; break; }
       N=lay.total+1;
     }
-    out={n:null,rows:best.rows,cols:best.cols,total:best.total,E:best.ph.Eavg,Emin:best.ph.Emin,Emax:best.ph.Emax,U0:best.ph.U0};
+    out={n:null,rows:best.rows,cols:best.cols,total:best.total,E:best.ph.Eavg,Emin:best.ph.Emin,Emax:best.ph.Emax,U0:best.ph.U0,smax,sx:b.aL/best.cols,sy:b.aW/best.rows};
   } else {
     let best=null;
     let firstE=null;
@@ -476,9 +483,9 @@ function calc(){
 }
 function defOpt(c){ const ft=FIXDB[fixType()]; return {prod:'',model:'',W:c.W,lmF:Math.round(c.W*c.eff),beam:IND()?SP().beam:(IN()?'90°':'60°'),cct:IND()&&fixType()==='luminaria'?4000:5000,cri:'',ip:'',war:5,url:'',img:null,annex:false,pRef:0,pPole:0,pInst:0,src:''}; }
 function calcOpt(o){
-  const b=base(), lmF=Math.max(1,+o.lmF||1), W=Math.max(1,+o.W||1), beam=beamNum(o.beam)||FIXDB[fixType()].beam, lay=layoutFor(b,lmF,beam);
+  const b=base(), W=Math.max(1,+o.W||1), lmEst=!lmOk(W,o.lmF), lmF=lmEst?Math.round(W*FIXDB[fixType()].eff):Math.max(1,+o.lmF), beam=beamNum(o.beam)||FIXDB[fixType()].beam, lay=layoutFor(b,lmF,beam);
   const kW=lay.total*W/1000, sub=lay.total*(+o.pRef||0);
-  return {...lay,kW,eff:lmF/W,W,lmF,refs:sub,poles:0,inst:0,sub,iva:sub*IVA,tot:sub*(1+IVA),kWmh:lay.total*convFor(o).sysW/1000,conv:convFor(o),beam};
+  return {...lay,kW,eff:lmF/W,W,lmF,lmEst,refs:sub,poles:0,inst:0,sub,iva:sub*IVA,tot:sub*(1+IVA),kWmh:lay.total*convFor(o).sysW/1000,conv:convFor(o),beam};
 }
 function activeOpts(){ return ['A','B'].filter(k=>S.opts[k]); }
 function viewCalc(){
@@ -982,12 +989,17 @@ function optCard(k){
     <div id="res${k}">${optRes(k)}</div>
   </div></div>`;
 }
+const b0=()=>base();
 function optRes(k){
   const o=S.opts[k], r=calcOpt(o), c=calc();
   const warn=(+o.W>c.wMax*1.25)?`<div class="warn">Para montaje a ${S.h} m se recomiendan ${FIX(1)} de hasta ${c.wMax} W.</div>`:'';
+  let chk='';
+  if(r.lmEst) chk+=`<div class="warn"><b>Revisa el flujo luminoso.</b> ${+o.lmF?`${fmt(+o.lmF)} lm para ${fmt(r.W)} W daría ${fmt((+o.lmF)/r.W,1)} lm/W, y un LED real está entre ${EFF_OK[0]} y ${EFF_OK[1]} lm/W (probablemente se leyó la eficacia en lugar de los lúmenes).`:'Falta el flujo luminoso.'} Mientras lo corriges se calcula con un estimado de ${fmt(r.lmF)} lm.</div>`;
+  if(IN()&&r.E>lvOf().lux*1.8) chk+=`<div class="warn">Quedan ${fmt(r.E)} lux, ${fmt(r.E/lvOf().lux,1)} veces la meta de ${lvOf().lux}. La cantidad la fija la uniformidad: con apertura de ${esc(o.beam)||r.beam+'°'} a ${S.h} m cada ${FIX()} cubre poco piso y deben ir a no más de ${fmt(r.smax||0,1)} m entre sí. Conviene una potencia menor o un lente más abierto (90° a 120°).</div>`;
+  if(IND()&&IN()&&b0().A&&r.kW*1000/b0().A>12) chk+=`<div class="warn">Densidad de ${fmt(r.kW*1000/b0().A,1)} W/m²: muy alta para una nave (la NOM-007-ENER-2014 marca como referencia 10 W/m² en bodegas).</div>`;
   const url=o.url&&!/^https:\/\//i.test(o.url)?`<div class="warn">El enlace debe empezar con https:// para que funcione en el PDF.</div>`:'';
   return `<div class="res">${IN()?`<div><b>${r.rows}×${r.cols}</b><small>retícula</small></div>`:`<div><b>${r.n}</b><small>por poste</small></div>`}<div><b>${r.total}</b><small>${FIX(1)}</small></div><div><b>${fmt(r.kW,1)}</b><small>kW</small></div><div><b>${fmt(r.E)}</b><small>lux est.</small></div><div><b>${fmt(r.eff)}</b><small>lm/W</small></div>${ENG()?`<div><b class="${(r.U0||0)>=lvOf().U?'ok':''}">${(r.U0||0).toFixed(2)}</b><small>U0 (meta ${lvOf().U})</small></div>`:`<div><b>${esc(o.beam)||'—'}</b><small>apertura</small></div>`}</div>
-  ${warn}${url}<div class="inv"><div><small>Inversión base (antes de IVA)</small><br><small>${r.total} ${FIX(1)} × ${+o.pRef?money(o.pRef):'precio por definir'}</small></div><b>${r.sub?money(r.sub):'Por definir'}</b></div>`;
+  ${chk}${warn}${url}<div class="inv"><div><small>Inversión base (antes de IVA)</small><br><small>${r.total} ${FIX(1)} × ${+o.pRef?money(o.pRef):'precio por definir'}</small></div><b>${r.sub?money(r.sub):'Por definir'}</b></div>`;
 }
 const TXT=['prod','model','beam','ip','cri','url'];
 function setOpt(k,key,v){
@@ -1024,7 +1036,7 @@ async function pdfText(buf){
 function regexSpecs(t){
   const num=s=>+String(s).replace(/[.,](?=\d{3}\b)/g,'').replace(',','.');
   const g=(re)=>{ const m=t.match(re); return m?m[1]:null; };
-  const lm=g(/(\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*(?:lm|lúmenes|lumens)\b/i), W=g(/(\d{2,4}(?:[.,]\d)?)\s*W\b/), beam=g(/(\d{1,3}(?:\s*[x×]\s*\d{1,3})?)\s*°/), K=g(/(\d{4})\s*K\b/), ip=g(/(IP\s?\d{2})/i), cri=g(/\b(?:CRI|IRC|Ra)\b\s*[>≥:]*\s*(\d{2})/i);
+  const W=g(/(\d{2,4}(?:[.,]\d)?)\s*W\b(?!\s*\/)/), lms=[...t.matchAll(/(\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*(?:lm|lúmenes|lumens)\b(?!\s*\/)/gi)].map(m=>m[1]), lm=lms.find(v=>!W||lmOk(num(W),num(v)))||(lms.length?lms.reduce((a,v)=>num(v)>num(a)?v:a):null), beam=g(/(\d{1,3}(?:\s*[x×]\s*\d{1,3})?)\s*°/), K=g(/(\d{4})\s*K\b/), ip=g(/(IP\s?\d{2})/i), cri=g(/\b(?:CRI|IRC|Ra)\b\s*[>≥:]*\s*(\d{2})/i);
   return {flujo_lm:lm?num(lm):null,potencia_w:W?num(W):null,angulo_apertura:beam?beam.replace(/\s+/g,'')+'°':null,temperatura_k:K?+K:null,ip:ip?ip.replace(/\s/,'').toUpperCase():null,cri:cri?+cri:null};
 }
 async function pickFicha(k,inp){
@@ -1044,7 +1056,7 @@ async function pickFicha(k,inp){
       const prompt=`Eres un ingeniero de iluminación. Extrae los datos técnicos de esta ficha técnica de una luminaria LED (${IN()?'se busca una campana high bay para cancha techada':'se busca un reflector para cancha exterior'}; potencia de referencia del proyecto: ${c.W} W).
 Si la ficha lista varias potencias o variantes, elige la variante cuya potencia sea más cercana a ${c.W} W y usa los datos de esa variante.
 Responde SOLO un objeto JSON con estas claves (usa null si no aparece; no inventes):
-{"producto": string, "modelo": string, "potencia_w": number, "flujo_lm": number, "angulo_apertura": string (ej. "60°" o "25°×60°"), "temperatura_k": number, "cri": number, "ip": string (ej. "IP66"), "garantia_anios": number, "tipo": "reflector"|"campana"|"otro"}
+{"producto": string, "modelo": string, "potencia_w": number, "flujo_lm": number (lúmenes TOTALES de la luminaria, no la eficacia en lm/W), "angulo_apertura": string (ej. "60°" o "25°×60°"), "temperatura_k": number, "cri": number, "ip": string (ej. "IP66"), "garantia_anios": number, "tipo": "reflector"|"campana"|"otro"}
 `+(text?`\nTEXTO DE LA FICHA:\n${text.slice(0,14000)}`:'\nLa ficha va como imagen adjunta.');
       data=await sample.json(prompt,imgs?{images:imgs}:{});
       how='Claude';
@@ -1056,6 +1068,7 @@ Responde SOLO un objeto JSON con estas claves (usa null si no aparece; no invent
   set('prod',data.producto); set('model',data.modelo); set('W',+data.potencia_w||null); set('lmF',+data.flujo_lm||null);
   set('beam',data.angulo_apertura); set('cct',+data.temperatura_k||null); set('cri',data.cri!=null?String(data.cri):null); set('ip',data.ip); set('war',+data.garantia_anios||null);
   o.src=f.name+(how?` (${how})`:''); save(); renderPanel(); if(k==='A') renderViz();
+  if(!lmOk(o.W,o.lmF)){ const e=$('ex'+k); if(e) e.innerHTML=`<span class="errx">El flujo leído de la ficha no cuadra con la potencia. Escribe los lúmenes correctos en “Flujo (lm)”.</span>`; }
 }
 
 /* ---------- energía ---------- */
@@ -1269,7 +1282,7 @@ async function buildPDF(){
     if(okUrl){ doc.setFillColor(...K); doc.roundedRect(x+3,iy+ih-7.5,iw-6,5.5,2.7,2.7,'F'); font('bold',6.3,Y); doc.text('Ver producto en línea  ›',x+iw/2,iy+ih-3.8,{align:'center'}); doc.link(x,iy,iw,ih,{url:o.url}); }
     // datos técnicos
     const tx=x+iw+4, tww=cw-iw-4;
-    const tech=[['Potencia',`${fm(o.W)} W`],['Flujo luminoso',`${fmt(o.lmF)} lm`],['Eficacia',`${fmt(r.eff)} lm/W`],['Ángulo de apertura',o.beam||'—'],['Temperatura de color',o.cct?`${fmt(o.cct)} K · ${lightType(o.cct)}`:'—']];
+    const tech=[['Potencia',`${fm(o.W)} W`],['Flujo luminoso',`${fmt(r.lmF)} lm${r.lmEst?' (estimado)':''}`],['Eficacia',`${fmt(r.eff)} lm/W`],['Ángulo de apertura',o.beam||'—'],['Temperatura de color',o.cct?`${fmt(o.cct)} K · ${lightType(o.cct)}`:'—']];
     if(o.cri) tech.push(['Índice de reproducción (CRI)',`${o.cri}`]); if(o.ip) tech.push(['Protección',o.ip]); tech.push(['Garantía',`${fm(o.war||0)} años`]);
     kv(tech.slice(0,8),tx,iy+4.4,tww,{lh:Math.min(6.6,ih/Math.min(8,tech.length)),fs:7.8});
     // métricas del proyecto
